@@ -1,9 +1,13 @@
-from enum import Enum
+from enum import Enum, auto
 from pydantic import AwareDatetime, BaseModel, field_validator, model_validator, Field
 from datetime import datetime
 from dataclasses import dataclass
 import task_tracker.constants as constants
 
+class NotSet(Enum):
+    NOT_SET = auto()
+
+NOT_SET = NotSet.NOT_SET
 
 class ValidStatuses(str, Enum):
     TODO = "todo"
@@ -41,31 +45,18 @@ class TaskCreate(BaseModel):
 class TaskUpdate(BaseModel):
     description: str | None = None
     status: ValidStatuses | None = None
-
-    @field_validator("status")
-    @classmethod
-    def validate_status(cls, value: ValidStatuses | None):
-        if value is None:
-            raise ValueError("Status cannot be null")
-
-        return value
-
-    @field_validator("description")
-    @classmethod
-    def validate_description(cls, value: str | None):
-        if value is None:
-            raise ValueError("Description cannot be null")
-
-        value = value.strip()
-
-        if len(value) < 3:
-            raise ValueError("Description must be at least 3 characters long")
-
-        return value
+    due_at: datetime | None | NotSet = Field(
+        validation_alias=constants.KEY_API_DUE_AT,
+        default=NOT_SET
+    )
 
     @model_validator(mode="after")
     def validate_update(self):
-        if self.description is None and self.status is None:
+        if (
+            self.description is None 
+            and self.status is None
+            and self.due_at is NOT_SET
+        ):
             raise ValueError("At least one field must be provided.")
 
         return self

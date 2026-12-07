@@ -1,16 +1,17 @@
 import argparse
-
+from argparse import Namespace
 from task_tracker.exceptions import (
     TaskNotFoundError,
     InvalidTaskDescriptionError,
     InvalidTaskDueAtError,
 )
-from task_tracker.models import ValidStatuses
+from task_tracker.models import ValidStatuses, NOT_SET
 from task_tracker.repositories.repository_factory import create_repository
 from task_tracker.services import TaskService
 from dotenv import load_dotenv
 from datetime import datetime, tzinfo, date, time
 from tzlocal import get_localzone
+import sys
 
 
 def parse_iso_date(raw_due_at: str) -> datetime:
@@ -37,8 +38,8 @@ def parse_due_at(
     raw_due_at: str | None,
     default_timezone: tzinfo | None = None,
 ) -> datetime | None:
-    if raw_due_at is None:
-        return None
+    if raw_due_at is None or raw_due_at is NOT_SET:
+        return raw_due_at
 
     parsers = [
         parse_iso_date,
@@ -65,7 +66,7 @@ def parse_due_at(
     return due_at
 
 
-def add_task(args, service: TaskService):
+def add_task(args: Namespace, service: TaskService):
     try:
         due_at = parse_due_at(args.due_at)
     except ValueError:
@@ -80,69 +81,86 @@ def add_task(args, service: TaskService):
 
     try:
         task = service.create_task(description=args.description, due_at=due_at)
-    except InvalidTaskDescriptionError:
-        print("Description must contain at least 3 characters.")
+    except InvalidTaskDescriptionError as e:
+        print(e)
         return
-    except InvalidTaskDueAtError:
-        print("Due date must be later then current time.")
+    except InvalidTaskDueAtError as e:
+        print(e)
         return
 
     print(f"Task added successfully (ID={task.id})")
 
 
-def update_task(args, service: TaskService):
+def update_task(args: Namespace, service: TaskService):
+    try:
+        due_at = parse_due_at(args.due_at)
+    except ValueError:
+        print(
+            "Invalid deadline format\n"
+            "Supported formats:\n"
+            "DD.MM.YYYY\n"
+            "DD.MM.YYYY HH:MM\n"
+            "ISO 8601, e.g. 2030-02-01T18:30:00+03:00"
+        )
+        return
+
     try:
         service.update_task(
             args.task_id,
             description=args.description,
+            status=args.status,
+            due_at=due_at
         )
-    except TaskNotFoundError as error:
-        print(error)
+    except TaskNotFoundError as e:
+        print(e, file=sys.stderr)
         return
-    except InvalidTaskDescriptionError:
-        print("Description must contain at least 3 characters.")
+    except InvalidTaskDescriptionError as e:
+        print(e, file=sys.stderr)
+        return
+    except InvalidTaskDueAtError as e:
+        print(e, file=sys.stderr)
         return
 
     print("Task updated successfully")
 
 
-def delete_task(args, service: TaskService):
+def delete_task(args: Namespace, service: TaskService):
     try:
         service.delete_task(args.task_id)
-    except TaskNotFoundError as error:
-        print(error)
+    except TaskNotFoundError as e:
+        print(e, file=sys.stderr)
         return
 
     print("Task deleted successfully")
 
 
-def mark_in_progress(args, service: TaskService):
+def mark_in_progress(args: Namespace, service: TaskService):
     try:
         service.update_task(
             args.task_id,
             status=ValidStatuses.IN_PROGRESS,
         )
-    except TaskNotFoundError as error:
-        print(error)
+    except TaskNotFoundError as e:
+        print(e, file=sys.stderr)
         return
 
     print("Task marked as in progress")
 
 
-def mark_done(args, service: TaskService):
+def mark_done(args: Namespace, service: TaskService):
     try:
         service.update_task(
             args.task_id,
             status=ValidStatuses.DONE,
         )
-    except TaskNotFoundError as error:
-        print(error)
+    except TaskNotFoundError as e:
+        print(e, file=sys.stderr)
         return
 
     print("Task marked as done")
 
 
-def list_tasks(args, service: TaskService):
+def list_tasks(args: Namespace, service: TaskService):
     status = None
 
     if args.status is not None:
@@ -180,7 +198,7 @@ def create_parser():
     )
     add_parser.add_argument(
         "-d",
-        "--due",
+        "--deadline",
         dest="due_at",
         help="Task deadline",
     )
@@ -197,8 +215,28 @@ def create_parser():
         help="Task ID",
     )
     update_parser.add_argument(
-        "description",
+        "--description",
         help="New task description",
+    )
+    update_parser.add_argument(
+        "--status",
+        type=ValidStatuses,
+        help="New task status",
+    )
+    deadline_group = update_parser.add_mutually_exclusive_group()
+    deadline_group.add_argument(
+        "-d",
+        "--deadline",
+        dest="due_at",
+        default=NOT_SET,
+        help="New task deadline",
+    )
+    deadline_group.add_argument(
+        "--remove-deadline",
+        dest='due_at',
+        action='store_const',
+        const=None,
+        help="Remove deadline from a task"
     )
     update_parser.set_defaults(func=update_task)
 
@@ -253,6 +291,9 @@ def create_parser():
 
     return parser
 
+def validate_update_parameters(args, parser):
+    if args.description is None and args.status is None and args.due_at is NOT_SET:
+        parser.error("at least one update argument is required")
 
 def main():
     load_dotenv()
@@ -260,6 +301,9 @@ def main():
     parser = create_parser()
 
     args = parser.parse_args()
+
+    if args.command == 'update':
+        validate_update_parameters(args, parser)
 
     repository = create_repository()
     service = TaskService(repository)

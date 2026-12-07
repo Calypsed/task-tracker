@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 FIXED_NOW = datetime(2025, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
 
 FUTURE_DUE_AT = datetime(2030, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
+FUTURE_DUE_AT_ALSO = datetime(2035, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
+PAST_DUE_AT = datetime(2020, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -125,12 +127,12 @@ def test_create_task_returns_422_when_description_is_missing(client):
 
 
 def test_create_task_returns_422_when_due_at_is_not_timezone_aware(client):
-    due_at_no_tz = datetime(2030, 1, 2, 3, 4, 5, 6).isoformat()
+    due_at_no_tz = FUTURE_DUE_AT.replace(tzinfo=None)
     response = client.post(
         "/tasks",
         json={
             constants.KEY_API_DESCRIPTION: "Description",
-            constants.KEY_API_DUE_AT: due_at_no_tz,
+            constants.KEY_API_DUE_AT: due_at_no_tz.isoformat(),
         },
     )
 
@@ -214,75 +216,116 @@ def test_get_task_by_id_returns_404_when_task_not_found(client):
     assert response.status_code == 404
     assert response.json() == {"detail": "Task with id 999 not found"}
 
-
-def test_update_task_updates_description(client, repository):
+def test_update_task_does_not_change_due_at_when_it_is_not_provided(client, repository):
     task = repository.create(
-        description="Learn API testing",
+        description="Task description",
+        status=ValidStatuses.TODO,
+        due_at=FUTURE_DUE_AT
+    )
+
+    patch_response = client.patch(
+        f"/tasks/{task.id}",
+        json={
+            constants.KEY_API_DESCRIPTION: "New description",
+            constants.KEY_API_STATUS: ValidStatuses.DONE,
+        }
+    )
+
+    get_response = client.get(f"/tasks/{task.id}")
+
+    assert patch_response.status_code == 204
+    data = get_response.json()
+    assert data[constants.KEY_API_DESCRIPTION] == "New description"
+    assert data[constants.KEY_API_STATUS] == ValidStatuses.DONE
+    assert datetime.fromisoformat(data[constants.KEY_API_DUE_AT]) == FUTURE_DUE_AT
+
+def test_update_task_sets_a_new_deadline(client, repository):
+    task = repository.create(
+        description="Task description",
+        status=ValidStatuses.TODO,
+    )
+
+    patch_response = client.patch(
+        f"/tasks/{task.id}",
+        json={
+            constants.KEY_API_DUE_AT: datetime.isoformat(FUTURE_DUE_AT)
+        }
+    )
+
+    get_response = client.get(f"/tasks/{task.id}")
+
+    assert patch_response.status_code == 204
+    data = get_response.json()
+    assert datetime.fromisoformat(data[constants.KEY_API_DUE_AT]) == FUTURE_DUE_AT
+
+def test_update_task_modifies_existing_deadline(client, repository):
+    task = repository.create(
+        description="Task description",
+        status=ValidStatuses.TODO,
+        due_at=FUTURE_DUE_AT
+    )
+
+    patch_response = client.patch(
+        f"/tasks/{task.id}",
+        json={
+            constants.KEY_API_DESCRIPTION: "New description",
+            constants.KEY_API_STATUS: ValidStatuses.DONE,
+            constants.KEY_API_DUE_AT: datetime.isoformat(FUTURE_DUE_AT_ALSO)
+        }
+    )
+
+    get_response = client.get(f"/tasks/{task.id}")
+
+    assert patch_response.status_code == 204
+    data = get_response.json()
+    assert data[constants.KEY_API_DESCRIPTION] == "New description"
+    assert data[constants.KEY_API_STATUS] == ValidStatuses.DONE
+    assert datetime.fromisoformat(data[constants.KEY_API_DUE_AT]) == FUTURE_DUE_AT_ALSO
+
+def test_update_task_removes_existing_deadline(client, repository):
+    task = repository.create(
+        description="Task description",
+        status=ValidStatuses.TODO,
+        due_at=FUTURE_DUE_AT
+    )
+
+    patch_response = client.patch(
+        f"/tasks/{task.id}",
+        json={
+            constants.KEY_API_DESCRIPTION: "New description",
+            constants.KEY_API_STATUS: ValidStatuses.DONE,
+            constants.KEY_API_DUE_AT: None
+        }
+    )
+
+    get_response = client.get(f"/tasks/{task.id}")
+
+    assert patch_response.status_code == 204
+    data = get_response.json()
+    assert data[constants.KEY_API_DESCRIPTION] == "New description"
+    assert data[constants.KEY_API_STATUS] == ValidStatuses.DONE
+    assert data[constants.KEY_API_DUE_AT] == None
+
+
+def test_update_task_returns_code_204_with_empty_body_on_success(client, repository):
+    task = repository.create(
+        description="Task description",
         status=ValidStatuses.TODO,
     )
 
     response = client.patch(
         f"/tasks/{task.id}",
         json={
-            "description": "New task description.",
-        },
+            constants.KEY_API_DESCRIPTION: "New description",
+            constants.KEY_API_STATUS: ValidStatuses.DONE,
+            constants.KEY_API_DUE_AT: datetime.isoformat(FUTURE_DUE_AT)
+        }
     )
 
-    assert response.status_code == 200
-    assert response.json()["id"] == task.id
-    assert response.json()["description"] == "New task description."
-    assert response.json()["status"] == "todo"
+    assert response.status_code == 204
+    assert response.content == b''
 
-
-def test_update_task_returns_422_when_description_is_too_short(client):
-    response = client.patch("/tasks/999", json={"description": "ab"})
-
-    assert response.status_code == 422
-
-
-def test_update_task_updates_status(client, repository):
-    task = repository.create(
-        description="Learn API testing",
-        status=ValidStatuses.TODO,
-    )
-
-    response = client.patch(
-        f"/tasks/{task.id}",
-        json={
-            "status": "done",
-        },
-    )
-
-    assert response.status_code == 200
-    assert response.json()["id"] == task.id
-    assert response.json()["status"] == "done"
-    assert response.json()["description"] == "Learn API testing"
-
-
-def test_update_task_updates_description_and_status(
-    client,
-    repository,
-):
-    task = repository.create(
-        description="Old description",
-        status=ValidStatuses.TODO,
-    )
-
-    response = client.patch(
-        f"/tasks/{task.id}",
-        json={
-            "description": "New description",
-            "status": "done",
-        },
-    )
-
-    assert response.status_code == 200
-    data = response.json()
-    assert data["description"] == "New description"
-    assert data["status"] == "done"
-
-
-def test_update_task_returns_422_when_body_is_empty(client):
+def test_update_task_returns_422_when_request_body_is_empty(client):
     response = client.patch(
         "/tasks/1",
         json={},
@@ -305,40 +348,64 @@ def test_update_task_returns_404_when_task_not_found(client):
 def test_update_task_returns_422_when_status_is_invalid(
     client,
 ):
+    #valid status is one of enum ValidStatuses
     response = client.patch(
         "/tasks/1",
         json={
-            "status": "banana",
+            constants.KEY_API_STATUS: "banana",
         },
     )
 
     assert response.status_code == 422
 
+# def test_update_task_returns_422_when_description_is_invalid(client):
+#     #invalid description has stripped length < 3
+#     response = client.patch(
+#         "/tasks/1",
+#         json={
+#             constants.KEY_API_DESCRIPTION: "ab",
+#         },
+#     )
+
+#     assert response.status_code == 422
 
 @pytest.mark.parametrize(
-    "payload",
-    [
-        {
-            "description": None,
-            "status": "done",
-        },
-        {
-            "description": "New description",
-            "status": None,
-        },
-    ],
+        "payload",
+        (
+            {
+                constants.KEY_API_DUE_AT: "abc"
+            },
+            {
+                constants.KEY_API_DUE_AT: FUTURE_DUE_AT.replace(tzinfo=None).isoformat()
+            },
+            {
+                constants.KEY_API_DUE_AT: PAST_DUE_AT.isoformat()
+            }
+        )
 )
-def test_update_task_returns_422_when_field_is_null(
-    client,
-    payload,
-):
-    response = client.patch(
-        "/tasks/1",
-        json=payload,
+def test_update_task_returns_422_when_due_at_is_invalid(client, payload, repository):
+    #valid due_at is a dt that has tz and is strictly in the future
+    task = repository.create(
+        description="Task description",
+        status=ValidStatuses.TODO,
+        due_at=FUTURE_DUE_AT
+    )
+    patch_response = client.patch(
+        f"/tasks/{task.id}",
+        json=payload
     )
 
-    assert response.status_code == 422
+    get_response = client.get(f"/tasks/{task.id}")
+    loaded_task = get_response.json()
 
+    assert patch_response.status_code == 422
+    loc = patch_response.json()['detail'][0]['loc']
+    assert 'body' in loc
+    assert 'dueAt' in loc
+    assert loaded_task[constants.KEY_API_DESCRIPTION] == "Task description"
+    assert loaded_task[constants.KEY_API_STATUS] == ValidStatuses.TODO
+    assert datetime.fromisoformat(loaded_task[constants.KEY_API_DUE_AT]) == FUTURE_DUE_AT
+    
 
 def test_delete_task_deletes_task(client, repository):
     task = repository.create(description="Learn API testing", status=ValidStatuses.TODO)

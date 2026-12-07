@@ -1,15 +1,25 @@
-from task_tracker.models import Task, ValidStatuses
-from task_tracker.database.models import TaskModel
+from task_tracker.models import Task, ValidStatuses, NotSet, NOT_SET
+from task_tracker.database.models import TaskModel 
 from sqlalchemy import Engine, Table, delete, func, insert, select, update
 from sqlalchemy.engine import Row
 from typing import cast
-from datetime import datetime
+from datetime import datetime, timezone
+from collections.abc import Callable
 
 
 class SqlAlchemyCoreTaskRepository:
-    def __init__(self, engine: Engine) -> None:
+    def __init__(
+            self,
+            engine: Engine,
+            now_provider: Callable[[], datetime] | None = None
+        ) -> None:
         self._engine = engine
         self._table = cast(Table, TaskModel.__table__)
+        self._now_provider = (
+            now_provider
+            if now_provider is not None
+            else lambda: datetime.now(timezone.utc)
+        )
 
     @staticmethod
     def _to_task(row: Row) -> Task:
@@ -25,12 +35,15 @@ class SqlAlchemyCoreTaskRepository:
     def create(
         self, description: str, status: ValidStatuses, due_at: datetime | None = None
     ) -> Task:
+        now = self._now_provider()
         statement = (
             insert(self._table)
             .values(
                 description=description,
                 status=status.value,
                 due_at=due_at,
+                created_at=now,
+                updated_at=now
             )
             .returning(self._table)
         )
@@ -77,8 +90,9 @@ class SqlAlchemyCoreTaskRepository:
         *,
         description: str | None = None,
         status: ValidStatuses | None = None,
+        due_at: datetime | NotSet | None = NOT_SET
     ) -> Task | None:
-        if description is None and status is None:
+        if description is None and status is None and due_at is NOT_SET:
             return self.get_by_id(task_id)
 
         values = {}
@@ -89,7 +103,10 @@ class SqlAlchemyCoreTaskRepository:
         if status is not None:
             values["status"] = status.value
 
-        values["updated_at"] = func.now()
+        if due_at is not NOT_SET:
+            values["due_at"] = due_at
+
+        values["updated_at"] = self._now_provider()
 
         statement = (
             update(self._table)

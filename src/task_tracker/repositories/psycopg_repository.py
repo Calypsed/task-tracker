@@ -1,13 +1,23 @@
 import psycopg
 from psycopg.rows import dict_row
-from task_tracker.models import Task, ValidStatuses
-from datetime import datetime
+from task_tracker.models import Task, ValidStatuses, NotSet, NOT_SET
+from datetime import datetime, timezone
 import task_tracker.constants as constants
+from collections.abc import Callable
 
 
 class PsycopgTaskRepository:
-    def __init__(self, dsn: str) -> None:
+    def __init__(
+            self,
+            dsn: str,
+            now_provider: Callable[[], datetime] | None = None
+        ) -> None:
         self._dsn = dsn
+        self._now_provider = (
+            now_provider
+            if now_provider is not None
+            else lambda: datetime.now(timezone.utc)
+        )
 
     def _connect(self):
         return psycopg.connect(self._dsn)
@@ -28,16 +38,19 @@ class PsycopgTaskRepository:
     ) -> Task:
         with self._connect() as conn:
             with conn.cursor(row_factory=dict_row) as cursor:
+                now = self._now_provider()
                 row = cursor.execute(
                     """
-                    INSERT INTO tasks (description, status, due_at)
-                    VALUES (%s, %s, %s)
+                    INSERT INTO tasks (description, status, due_at, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s)
                     RETURNING *
                     """,
                     (
                         description,
                         status.value,
                         due_at,
+                        now,
+                        now
                     ),
                 ).fetchone()
 
@@ -98,10 +111,18 @@ class PsycopgTaskRepository:
         *,
         description: str | None = None,
         status: ValidStatuses | None = None,
+        due_at: datetime | NotSet | None = NOT_SET
     ) -> Task | None:
 
-        if description is None and status is None:
+        if description is None and status is None and due_at is NOT_SET:
             return self.get_by_id(task_id)
+
+        due_at_change_flag = False if due_at is NOT_SET else True
+        due_at_value : datetime | None = (
+            due_at 
+            if due_at is not None and due_at is not NOT_SET
+            else None
+        )
 
         with self._connect() as conn:
             with conn.cursor(row_factory=dict_row) as cursor:
@@ -109,17 +130,25 @@ class PsycopgTaskRepository:
                     """
                     UPDATE tasks
                     SET
-                        description = COALESCE(%s, description),
-                        status = COALESCE(%s, status),
-                        updated_at = NOW()
-                    WHERE id = %s
+                        description = COALESCE(%(description)s, description),
+                        status = COALESCE(%(status)s, status),
+                        due_at = CASE
+                            WHEN %(due_at_change_flag)s = True 
+                            THEN %(due_at_value)s
+                            ELSE due_at
+                        END,
+                        updated_at = %(now)s
+                    WHERE id = %(task_id)s
                     RETURNING *
                     """,
-                    (
-                        description,
-                        status.value if status is not None else None,
-                        task_id,
-                    ),
+                    {
+                        'description': description,
+                        'status': status.value if status is not None else None,
+                        'due_at_change_flag': due_at_change_flag,
+                        'due_at_value': due_at_value,
+                        'task_id': task_id,
+                        'now': self._now_provider()
+                    },
                 ).fetchone()
 
         if row is None:

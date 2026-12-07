@@ -2,7 +2,10 @@ import os
 import pytest
 from alembic import command
 from alembic.config import Config
+from datetime import datetime, timezone
+from typing import Any
 
+FIXED_NOW = datetime(2025, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
 
 @pytest.fixture(scope="session")
 def migrate_test_database():
@@ -17,3 +20,14 @@ def migrate_test_database():
 
     finally:
         os.environ["ALEMBIC_DATABASE_URL"] = old_url
+
+class ControllableClock():
+    def __init__(self, now: datetime):
+        self.now = now
+
+    def __call__(self) -> Any:
+        return lambda: self.now
+
+@pytest.fixture
+def clock():
+    return ControllableClock(FIXED_NOW)

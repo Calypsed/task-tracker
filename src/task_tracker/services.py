@@ -1,4 +1,4 @@
-from task_tracker.models import Task, ValidStatuses
+from task_tracker.models import Task, ValidStatuses, NotSet, NOT_SET
 from task_tracker.exceptions import (
     TaskNotFoundError,
     InvalidTaskDescriptionError,
@@ -26,21 +26,23 @@ class TaskService:
         description = description.strip()
 
         if len(description) < 3:
-            raise InvalidTaskDescriptionError()
+            raise InvalidTaskDescriptionError(
+                "Task description must contain at least 3 characters"
+            )
 
         return description
 
-    def _validate_due_at(self, due_at: datetime | None = None) -> datetime | None:
+    def _validate_due_at(self, due_at: datetime | None) -> datetime | None:
         if due_at is None:
             return None
 
         if due_at.tzinfo is None or due_at.utcoffset() is None:
-            raise InvalidTaskDueAtError()
+            raise InvalidTaskDueAtError("The deadline has no timezone")
 
         now = self._now_provider()
 
         if due_at <= now:
-            raise InvalidTaskDueAtError()
+            raise InvalidTaskDueAtError("The deadline is not in the future")
 
         return due_at
 
@@ -75,14 +77,19 @@ class TaskService:
         *,
         description: str | None = None,
         status: ValidStatuses | None = None,
+        due_at: datetime | None | NotSet = NOT_SET
     ) -> Task:
         if description is not None:
             description = self._validate_description(description)
+
+        if due_at is not NOT_SET:
+            due_at = self._validate_due_at(due_at)
 
         task = self.repository.update(
             task_id,
             description=description,
             status=status,
+            due_at=due_at
         )
 
         if task is None:

@@ -1,7 +1,9 @@
 import pytest
-from task_tracker.main_cli import create_parser
+from task_tracker.main_cli import create_parser, validate_update_parameters
 from datetime import datetime, timezone
+from task_tracker.models import ValidStatuses, NOT_SET
 
+FUTURE_DUE_AT = datetime(2030, 1, 2, 3, 45, tzinfo=timezone.utc)
 
 @pytest.mark.parametrize(
     ("argv", "expected_due_at"),
@@ -14,10 +16,10 @@ from datetime import datetime, timezone
             [
                 "add",
                 "Task description",
-                "--due",
-                datetime(2030, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc).isoformat(),
+                "--deadline",
+                FUTURE_DUE_AT.isoformat(),
             ],
-            datetime(2030, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc).isoformat(),
+            FUTURE_DUE_AT.isoformat(),
         ),
     ],
 )
@@ -39,15 +41,126 @@ def test_parser_parses_delete_command():
     assert args.command == "delete"
     assert args.task_id == 42
 
-
-def test_parser_parses_update_command():
+def test_update_parser_parses_description():
     parser = create_parser()
 
-    args = parser.parse_args(["update", "42", "Learn pytest deeply"])
+    args = parser.parse_args(
+        [
+            "update",
+            "42",
+            "--description",
+            "Learn pytest deeply",
+        ]
+    )
 
     assert args.command == "update"
     assert args.task_id == 42
     assert args.description == "Learn pytest deeply"
+
+def test_update_parser_parses_status():
+    parser = create_parser()
+
+    args = parser.parse_args(
+        [
+            "update",
+            "42",
+            "--status",
+            "done",
+        ]
+    )
+
+    assert args.command == "update"
+    assert args.task_id == 42
+    assert args.status == ValidStatuses.DONE
+
+def test_update_parser_parses_due_at():
+    parser = create_parser()
+
+    args = parser.parse_args(
+        [
+            "update",
+            "42",
+            "--deadline",
+            "25.09.2036 18:30",
+        ]
+    )
+
+    assert args.command == "update"
+    assert args.task_id == 42
+    assert args.due_at == "25.09.2036 18:30"
+
+def test_update_parser_parses_deadline_removal():
+    parser = create_parser()
+
+    args = parser.parse_args(
+        [
+            "update",
+            "42",
+            "--remove-deadline"
+        ]
+    )
+
+    assert args.command == "update"
+    assert args.task_id == 42
+    assert args.due_at == None
+
+def test_update_parser_parses_due_at_as_not_set_if_not_specified():
+    parser = create_parser()
+
+    args = parser.parse_args(
+        [
+            "update",
+            "42",
+            "--description",
+            "New task description"
+        ]
+    )
+
+    assert args.command == "update"
+    assert args.task_id == 42
+    assert args.due_at == NOT_SET
+
+def test_update_parser_rejects_both_updating_deadline_and_removing_it(capsys):
+    parser = create_parser()
+
+    with pytest.raises(SystemExit) as exc_info:
+        args = parser.parse_args(
+            [
+                "update",
+                "42",
+                "--remove-deadline",
+                "--deadline",
+                FUTURE_DUE_AT.isoformat()
+            ]
+        )
+
+    captured = capsys.readouterr()
+
+    assert exc_info.value.code == 2
+    assert "--deadline: not allowed with argument --remove-deadline" in captured.err
+
+
+def test_update_parser_parses_multiple_args():
+    parser = create_parser()
+
+    args = parser.parse_args(
+        [
+            "update",
+            "42",
+            "--deadline",
+            FUTURE_DUE_AT.isoformat(),
+            "--description",
+            "New Description",
+            "--status",
+            "in-progress"
+        ]
+    )
+
+    assert args.command == "update"
+    assert args.task_id == 42
+    assert args.description == "New Description"
+    assert args.status == ValidStatuses.IN_PROGRESS
+    assert args.due_at == FUTURE_DUE_AT.isoformat()
 
 
 @pytest.mark.parametrize(
@@ -176,15 +289,17 @@ def test_parser_rejects_missing_description_for_add(capsys):
     assert "following arguments are required: description" in captured.err
 
 
-def test_parser_rejects_missing_description_for_update(capsys):
+def test_validate_update_parameters_rejects_update_with_zero_arguments(capsys):
     parser = create_parser()
+    args = parser.parse_args(["update", "42"])
 
     with pytest.raises(SystemExit) as exc_info:
-        parser.parse_args(["update", "1"])
+        validate_update_parameters(args, parser)
+        
     captured = capsys.readouterr()
 
     assert exc_info.value.code == 2
-    assert "following arguments are required: description" in captured.err
+    assert "error: at least one update argument is required" in captured.err
 
 
 def test_parser_rejects_status_not_in_choices(capsys):

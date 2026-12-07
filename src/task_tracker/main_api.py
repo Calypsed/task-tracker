@@ -3,7 +3,7 @@ from fastapi.responses import JSONResponse
 from task_tracker.models import ValidStatuses, TaskCreate, TaskUpdate, TaskResponse
 from task_tracker.services import TaskService
 from task_tracker.repositories.repository_factory import create_repository
-from task_tracker.exceptions import TaskNotFoundError
+from task_tracker.exceptions import TaskNotFoundError, InvalidTaskDueAtError
 from dotenv import load_dotenv
 from task_tracker.models import Task
 from functools import lru_cache
@@ -35,6 +35,18 @@ def get_service() -> TaskService:
 def task_not_found_handler(request: Request, exc: TaskNotFoundError):
     return JSONResponse(status_code=404, content={"detail": str(exc)})
 
+@app.exception_handler(InvalidTaskDueAtError)
+def invalid_due_at_handler(request: Request, exc: InvalidTaskDueAtError):
+    return JSONResponse(status_code=422, content={
+        "detail": [
+            {
+                "loc": ["body", "dueAt"],
+                "msg": str(exc),
+                "type": "datetime_validation"
+            }
+        ]
+    })
+
 
 @app.get("/tasks", response_model=list[TaskResponse])
 def get_tasks(
@@ -48,19 +60,21 @@ def get_task(task_id: int, service: TaskService = Depends(get_service)):
     return to_task_response(service.get_task_by_id(task_id))
 
 
-@app.patch("/tasks/{task_id}", response_model=TaskResponse)
+@app.patch(
+        "/tasks/{task_id}",
+        status_code=204
+)
 def update_task(
     task_id: int,
     task_update: TaskUpdate,
     service: TaskService = Depends(get_service),
 ):
-    task = service.update_task(
+    service.update_task(
         task_id,
         description=task_update.description,
         status=task_update.status,
+        due_at=task_update.due_at
     )
-
-    return to_task_response(task)
 
 
 @app.delete("/tasks/{task_id}", status_code=204)

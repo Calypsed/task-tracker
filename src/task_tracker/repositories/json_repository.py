@@ -2,12 +2,24 @@ import json
 from task_tracker.models import Task
 import task_tracker.constants as constants
 from datetime import datetime, timezone
-from task_tracker.models import ValidStatuses
+from task_tracker.models import ValidStatuses, NotSet, NOT_SET
+from collections.abc import Callable
 
 
 class JsonTaskRepository:
-    def __init__(self, filename: str) -> None:
+    def __init__(
+            self,
+            *,
+            filename: str,
+            now_provider: Callable[[], datetime] | None = None
+    ) -> None:
         self._filename = filename
+        self._now_provider = (
+            now_provider
+            if now_provider is not None
+            else lambda: datetime.now(timezone.utc)
+        )
+
 
     @staticmethod
     def _to_dict(task: Task) -> dict:
@@ -53,13 +65,17 @@ class JsonTaskRepository:
             )
 
     def create(
-        self, description: str, status: ValidStatuses, due_at: datetime | None = None
+        self,
+        description: str,
+        status: ValidStatuses,
+        due_at: datetime | None = None,
     ) -> Task:
         data = self._load_data()
         next_id = data[constants.KEY_JSON_NEXT_ID]
         dict_tasks = data[constants.KEY_TASKS]
 
-        now = datetime.now(timezone.utc)
+        now = self._now_provider()
+
         task = Task(
             id=next_id,
             description=description,
@@ -108,6 +124,7 @@ class JsonTaskRepository:
         *,
         description: str | None = None,
         status: ValidStatuses | None = None,
+        due_at: datetime | NotSet | None = NOT_SET
     ) -> Task | None:
         data = self._load_data()
         dict_tasks = data[constants.KEY_TASKS]
@@ -116,15 +133,18 @@ class JsonTaskRepository:
             if dict_task[constants.KEY_STORAGE_ID] == task_id:
                 task = self._to_task(dict_task)
 
-                if description is None and status is None:
+                if description is None and status is None and due_at is NOT_SET:
                     return task
 
                 if description is not None:
                     task.description = description
                 if status is not None:
                     task.status = status
+                if due_at is not NOT_SET:
+                    task.due_at = due_at
 
-                task.updated_at = datetime.now(timezone.utc)
+                # task.updated_at = datetime.now(timezone.utc)
+                task.updated_at = self._now_provider()
 
                 updated_dict_task = self._to_dict(task)
                 dict_tasks[index] = updated_dict_task

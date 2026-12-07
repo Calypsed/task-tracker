@@ -1,17 +1,25 @@
 from datetime import datetime, timezone
 
-from task_tracker.models import Task, ValidStatuses
-
+from task_tracker.models import Task, ValidStatuses, NotSet, NOT_SET
+from collections.abc import Callable
 
 class FakeTaskRepository:
-    def __init__(self) -> None:
+    def __init__(
+            self,
+            now_provider: Callable[[], datetime] | None = None,
+        ) -> None:
         self.tasks: list[Task] = []
         self.next_id = 1
+        self._now_provider = (
+            now_provider
+            if now_provider is not None
+            else lambda: datetime.now(timezone.utc)
+        )
 
     def create(
         self, *, description: str, status: ValidStatuses, due_at: datetime | None = None
     ) -> Task:
-        now = datetime.now(timezone.utc)
+        now = self._now_provider()
 
         task = Task(
             id=self.next_id,
@@ -46,6 +54,7 @@ class FakeTaskRepository:
         *,
         description: str | None = None,
         status: ValidStatuses | None = None,
+        due_at: datetime | None | NotSet = NOT_SET
     ) -> Task | None:
         task = self.get_by_id(task_id)
 
@@ -58,7 +67,10 @@ class FakeTaskRepository:
         if status is not None:
             task.status = status
 
-        task.updated_at = datetime.now(timezone.utc)
+        if due_at is not NOT_SET:
+            task.due_at = due_at
+
+        task.updated_at = self._now_provider()
 
         return task
 

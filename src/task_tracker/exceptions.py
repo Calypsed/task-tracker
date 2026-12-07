@@ -5,8 +5,10 @@ class TaskNotFoundError(Exception):
 
 
 class InvalidTaskDescriptionError(Exception):
-    pass
+    def __init__(self, reason) -> None:
+        super().__init__(reason)
 
 
 class InvalidTaskDueAtError(Exception):
-    pass
+    def __init__(self, reason) -> None:
+        super().__init__(reason)

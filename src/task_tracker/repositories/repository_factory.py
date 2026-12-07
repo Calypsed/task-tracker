@@ -31,7 +31,7 @@ def create_repository() -> TaskRepository:
                 "JSON_FILENAME",
                 JSON_FILENAME,
             )
-            return JsonTaskRepository(filename)
+            return JsonTaskRepository(filename=filename)
 
         case RepositoryType.PSYCOPG:
             database_url = os.environ["DATABASE_URL"]

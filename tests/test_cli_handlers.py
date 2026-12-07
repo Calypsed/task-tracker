@@ -11,14 +11,17 @@ from task_tracker.main_cli import (
 )
 from task_tracker.services import TaskService
 from tests.fakes import FakeTaskRepository
-from task_tracker.models import ValidStatuses
+from task_tracker.models import ValidStatuses, NOT_SET
+from task_tracker.exceptions import InvalidTaskDueAtError, InvalidTaskDescriptionError
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
+from unittest.mock import create_autospec
 
 
 FIXED_NOW = datetime(2025, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
 
 FUTURE_DUE_AT = datetime(2030, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
+PAST_DUE_AT = datetime(2024, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
 
 test_timezone = ZoneInfo("Europe/Moscow")
 
@@ -133,33 +136,75 @@ def test_cli_adds_task(parsed_args, expected_due_at, service, repository, capsys
     assert tasks[0].due_at == expected_due_at
     assert "Task added successfully" in captured.out
 
+def test_cli_add_task_prints_error_when_create_is_rejected(capsys):
+    stub_service = create_autospec(TaskService, instance=True)
+    err_msg = "Task description must contain at least 3 characters"
+    stub_service.create_task.side_effect = InvalidTaskDescriptionError(err_msg)
 
-def test_cli_add_task_prints_error_when_description_is_too_short(
-    service, repository, capsys
-):
     args = argparse.Namespace(
         description="ab",
         due_at=None,
     )
 
-    add_task(args, service)
+    add_task(args, stub_service)
     captured = capsys.readouterr()
 
-    assert repository.get_all() == []
-    assert "Description must contain at least 3 characters." in captured.out
+    assert err_msg in captured.out
     assert "Task added successfully" not in captured.out
 
 
-def test_add_task_prints_error_when_due_at_is_not_in_the_future(
-    service, capsys, repository
-):
-    args = argparse.Namespace(description="Description", due_at="01.02.2003")
+def test_cli_update_task_prints_error_when_update_is_rejected(capsys):
+    stub_service = create_autospec(TaskService, instance=True)
+    err_msg = "Task description must contain at least 3 characters"
+    stub_service.update_task.side_effect = InvalidTaskDescriptionError(err_msg)
 
-    add_task(args, service)
+    args = argparse.Namespace(
+        task_id=42,              
+        description="ab", 
+        due_at=NOT_SET,
+        status=None
+    )
+
+    update_task(args, stub_service)
     captured = capsys.readouterr()
 
-    assert repository.get_all() == []
-    assert "Due date must be later then current time" in captured.out
+    assert err_msg in captured.err
+    assert "Task updated successfully" not in captured.out
+
+
+def test_add_task_prints_error_when_due_at_is_not_in_the_future(capsys):
+    stub_service = create_autospec(TaskService, instance=True)
+    stub_service.create_task.side_effect = InvalidTaskDueAtError(
+        "The deadline is not in the future"
+    )
+
+    args = argparse.Namespace(description="Description", due_at="01.02.2003")
+
+    add_task(args, stub_service)
+    captured = capsys.readouterr()
+
+    assert "The deadline is not in the future" in captured.out
+    assert "Task added successfully" not in captured.out
+
+
+def test_cli_prints_error_when_due_at_is_not_in_the_future(capsys):
+    stub_service = create_autospec(TaskService, instance=True)
+    stub_service.update_task.side_effect = InvalidTaskDueAtError(
+        "The deadline is not in the future"
+    )
+
+    args = argparse.Namespace(
+        task_id=42,
+        description=None,
+        due_at="01.02.2003",
+        status=None
+    )
+
+    update_task(args, stub_service)
+
+    captured = capsys.readouterr()
+
+    assert "The deadline is not in the future" in captured.err
     assert "Task added successfully" not in captured.out
 
 
@@ -238,36 +283,34 @@ def test_cli_list_tasks_prints_message_when_filter_has_no_results(
     assert "No tasks found" in captured.out
 
 
-def test_cli_updates_task(service, repository, capsys):
-    task = repository.create(description="Old description", status=ValidStatuses.TODO)
-    args = argparse.Namespace(task_id=task.id, description="New Description")
-
-    update_task(args, service)
-    captured = capsys.readouterr()
-    updated_task = repository.get_by_id(task.id)
-
-    assert "Task updated successfully" in captured.out
-    assert updated_task is not None
-    assert updated_task.description == "New Description"
-    assert updated_task.status == ValidStatuses.TODO
-
-
 def test_cli_update_task_prints_error_when_id_is_missing(service, capsys):
-    args = argparse.Namespace(task_id=999, description="New Description")
+    args = argparse.Namespace(
+        task_id=999,
+        description="New Description",
+        status=None,
+        due_at=NOT_SET
+    )
 
     update_task(args, service)
     captured = capsys.readouterr()
 
-    assert "Task with id 999 not found" in captured.out
+    assert "Task with id 999 not found" in captured.err
     assert "Task updated successfully" not in captured.out
 
 
-def test_cli_update_task_rejects_short_description(service, repository, capsys):
+def test_cli_update_task_prints_error_when_description_is_invalid(
+        service, repository, capsys
+):
     task = repository.create(
         description="Old Description",
         status=ValidStatuses.TODO,
     )
-    args = argparse.Namespace(task_id=task.id, description="ab")
+    args = argparse.Namespace(
+        task_id=task.id,
+        description="ab",
+        status=None,
+        due_at=NOT_SET
+    )
 
     update_task(args, service)
     captured = capsys.readouterr()
@@ -276,7 +319,7 @@ def test_cli_update_task_rejects_short_description(service, repository, capsys):
     assert updated_task is not None
     assert updated_task.description == "Old Description"
     assert updated_task.status == ValidStatuses.TODO
-    assert "Description must contain at least 3 characters." in captured.out
+    assert "Task description must contain at least 3 characters" in captured.err
     assert "Task updated successfully" not in captured.out
 
 
@@ -303,7 +346,7 @@ def test_cli_mark_done_prints_error_when_id_is_missing(service, capsys):
     mark_done(args, service)
 
     captured = capsys.readouterr()
-    assert "Task with id 999 not found" in captured.out
+    assert "Task with id 999 not found" in captured.err
     assert "Task marked as done" not in captured.out
 
 
@@ -330,7 +373,7 @@ def test_cli_mark_in_progress_prints_error_when_id_is_missing(service, capsys):
     mark_in_progress(args, service)
 
     captured = capsys.readouterr()
-    assert "Task with id 999 not found" in captured.out
+    assert "Task with id 999 not found" in captured.err
     assert "Task marked as in progress" not in captured.out
 
 
@@ -351,5 +394,5 @@ def test_cli_delete_missing_task_prints_error(service, capsys):
     delete_task(args, service)
 
     captured = capsys.readouterr()
-    assert "Task with id 999 not found" in captured.out
+    assert "Task with id 999 not found" in captured.err
     assert "Task deleted successfully" not in captured.out

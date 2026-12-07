@@ -1,4 +1,4 @@
-from task_tracker.models import ValidStatuses
+from task_tracker.models import ValidStatuses, NotSet
 from task_tracker.repositories.json_repository import JsonTaskRepository
 from task_tracker.repositories.psycopg_repository import PsycopgTaskRepository
 from task_tracker.repositories.sqlalchemy_orm_repository import (
@@ -14,18 +14,27 @@ import os
 import psycopg
 from dotenv import load_dotenv
 from task_tracker.constants import RepositoryType
-from typing import assert_never
+from typing import Any, assert_never
 from task_tracker.database.connection import make_sqlalchemy_url
 from datetime import datetime, timezone, timedelta
 
-load_dotenv()
+NOT_SET = NotSet.NOT_SET
+FIXED_NOW = datetime(2025, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
+FUTURE_DUE_AT = datetime(2030, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
+FUTURE_DUE_AT_ANOTHER = datetime(2031, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
 
+
+load_dotenv()
 
 def clear_database(dsn: str) -> None:
     with psycopg.connect(dsn) as conn:
         conn.execute("TRUNCATE TABLE tasks RESTART IDENTITY")
 
 
+# This fixture builds repositories that have a FIXED now_provider
+# Which means they treat the time for create and update as frozen at FIXED_NOW by default
+# You can manipulate this set time for repositories inside tests
+# To do that use the clock fixture and modify clock.now property
 @pytest.fixture(
     params=[
         RepositoryType.JSON,
@@ -34,7 +43,7 @@ def clear_database(dsn: str) -> None:
         RepositoryType.SQLALCHEMY_CORE,
     ]
 )
-def repository_factory(request, tmp_path):
+def repository_factory(request, tmp_path, clock):
     repository_type: RepositoryType = request.param
 
     match repository_type:
@@ -42,7 +51,10 @@ def repository_factory(request, tmp_path):
             filename = tmp_path / "tasks.json"
 
             def create_json_repository():
-                return JsonTaskRepository(str(filename))
+                return JsonTaskRepository(
+                    filename=str(filename),
+                    now_provider=clock()
+                )
 
             yield create_json_repository
             return
@@ -53,7 +65,10 @@ def repository_factory(request, tmp_path):
             dsn = os.environ["TEST_DATABASE_URL"]
 
             def create_psycopg_repository():
-                return PsycopgTaskRepository(dsn)
+                return PsycopgTaskRepository(
+                    dsn,
+                    now_provider=clock()
+                )
 
             clear_database(dsn)
             yield create_psycopg_repository
@@ -71,7 +86,10 @@ def repository_factory(request, tmp_path):
             )
 
             def create_orm_repository():
-                return SqlAlchemyOrmTaskRepository(session_factory)
+                return SqlAlchemyOrmTaskRepository(
+                    session_factory,
+                    now_provider=clock()
+                )
 
             clear_database(dsn)
             yield create_orm_repository
@@ -86,7 +104,10 @@ def repository_factory(request, tmp_path):
             engine = create_engine(make_sqlalchemy_url(dsn))
 
             def create_core_repository():
-                return SqlAlchemyCoreTaskRepository(engine)
+                return SqlAlchemyCoreTaskRepository(
+                    engine,
+                    now_provider=clock()
+                )
 
             clear_database(dsn)
             yield create_core_repository
@@ -226,53 +247,116 @@ def test_get_by_id_returns_none_when_task_not_found(repository):
     assert task is None
 
 
-def test_update_changes_description(repository):
-    task = repository.create(
-        "Old description",
-        ValidStatuses.DONE,
+# def test_update_changes_description(repository):
+#     task = repository.create(
+#         "Old description",
+#         ValidStatuses.DONE,
+#     )
+
+#     updated = repository.update(
+#         task.id,
+#         description="New description",
+#     )
+
+#     assert updated is not None
+#     assert updated.description == "New description"
+#     assert updated.status == ValidStatuses.DONE
+
+
+# def test_update_changes_status(repository):
+#     task = repository.create(
+#         "Learn pytest",
+#         ValidStatuses.TODO,
+#     )
+
+#     updated = repository.update(
+#         task.id,
+#         status=ValidStatuses.DONE,
+#     )
+
+#     assert updated is not None
+#     assert updated.status == ValidStatuses.DONE
+#     assert updated.description == "Learn pytest"
+
+@pytest.mark.parametrize(
+        ("old_description",
+         "old_status",
+         "old_due_at",
+         "new_description",
+         "new_status",
+         "new_due_at",
+         "expected_description",
+         "expected_status",
+         "expected_due_at",),
+        (
+            ("Description", ValidStatuses.TODO, FUTURE_DUE_AT,
+             None, None, NOT_SET,
+             "Description", ValidStatuses.TODO, FUTURE_DUE_AT),
+
+            ("Old Description", ValidStatuses.TODO, FUTURE_DUE_AT,
+             "New Description", None, NOT_SET,
+             "New Description", ValidStatuses.TODO, FUTURE_DUE_AT),
+
+            ("Old Description", ValidStatuses.TODO, FUTURE_DUE_AT,
+             "New Description", ValidStatuses.DONE, FUTURE_DUE_AT_ANOTHER,
+             "New Description", ValidStatuses.DONE, FUTURE_DUE_AT_ANOTHER)
+        )
+)
+def test_update_persists_and_returns_specified_args_and_omits_not_specified(
+    repository_factory,
+    old_description,
+    old_status,
+    old_due_at,
+    new_description,
+    new_status,
+    new_due_at,
+    expected_description,
+    expected_status,
+    expected_due_at,
+):
+    repo1 = repository_factory()
+    task = repo1.create(
+        description=old_description,
+        status=old_status,
+        due_at=old_due_at
     )
 
-    updated = repository.update(
+    updated_task = repo1.update(
         task.id,
-        description="New description",
+        description=new_description,
+        status=new_status,
+        due_at=new_due_at
     )
 
-    assert updated is not None
-    assert updated.description == "New description"
-    assert updated.status == ValidStatuses.DONE
+    repo2 = repository_factory()
+    loaded_task = repo2.get_by_id(task.id)
+    
 
+    assert loaded_task is not None
+    assert loaded_task == updated_task
+    assert loaded_task.description == expected_description
+    assert loaded_task.status == expected_status
+    assert loaded_task.due_at == expected_due_at
 
-def test_update_returns_task_when_changes_status(repository):
-    task = repository.create(
-        "Learn pytest",
-        ValidStatuses.TODO,
+def test_update_persists_and_returns_due_at_removal(repository_factory):
+    repo1 = repository_factory()
+    task = repo1.create(
+        description="Task Description",
+        status=ValidStatuses.TODO,
+        due_at=FUTURE_DUE_AT
     )
 
-    updated = repository.update(
+    updated_task = repo1.update(
         task.id,
-        status=ValidStatuses.DONE,
+        due_at=None
     )
 
-    assert updated is not None
-    assert updated.status == ValidStatuses.DONE
-    assert updated.description == "Learn pytest"
+    repo2 = repository_factory()
+    loaded_task = repo2.get_by_id(task.id)
 
-
-def test_update_changes_description_and_status(repository):
-    task = repository.create(
-        "Old description",
-        ValidStatuses.TODO,
-    )
-
-    updated = repository.update(
-        task.id,
-        description="New description",
-        status=ValidStatuses.DONE,
-    )
-
-    assert updated is not None
-    assert updated.description == "New description"
-    assert updated.status == ValidStatuses.DONE
+    assert loaded_task is not None
+    assert loaded_task == updated_task
+    assert loaded_task.due_at is None
 
 
 def test_update_returns_none_when_task_not_found(repository):
@@ -283,6 +367,41 @@ def test_update_returns_none_when_task_not_found(repository):
 
     assert updated is None
 
+def test_repository_uses_external_clock_if_provided(repository, clock):
+    fixed1 = datetime(2040, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
+    fixed2 = datetime(2041, 1, 2, 3, 45, 6, 789, tzinfo=timezone.utc)
+
+    clock.now = fixed1
+
+    created_task = repository.create(
+        description="Old Description",
+        status=ValidStatuses.TODO
+    )
+
+    clock.now = fixed2
+
+    updated_task = repository.update(
+        created_task.id,
+        description="New Description"
+    )
+
+    assert updated_task is not None
+    assert updated_task.created_at == fixed1
+    assert updated_task.updated_at == fixed2
+
+def test_successful_update_does_not_change_created_at(repository):
+    created_task = repository.create(
+        description="Old Description",
+        status=ValidStatuses.TODO
+    )
+
+    updated_task = repository.update(
+        created_task.id,
+        description="New Description"
+        )
+
+    assert updated_task is not None
+    assert updated_task.created_at == created_task.created_at
 
 def test_update_without_changes_does_not_change_updated_at(repository):
     task = repository.create(

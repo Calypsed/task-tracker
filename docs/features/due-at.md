@@ -38,6 +38,26 @@ If the current time is `2030-01-01T15:00:00+00:00`:
 - A task can be created with a specified deadline.
 - Attempting to create a task with an invalid deadline does not create a task.
 
+### Update a taskdeadline
+
+#### User-visible behaviour
+- Add deadline to a task with no deadline
+    - 'due_at' changes from 'None' to the new valid deadline
+    - 'updated_at' changes
+    - Other task fields remain unchanged
+    - If the new deadline is invalid, the update is rejected and the task remains unchanged
+    - If the task does not exist, the operation fails with "task not found".
+- Change deadline for a task with a deadline
+- Remove deadline for a task with a deadline
+
+#### Validation and edge cases
+
+#### API
+
+#### CLI
+
+#### Persistence
+
 ## API contract
 
 - The deadline field in HTTP requests and responses is named `dueAt`.

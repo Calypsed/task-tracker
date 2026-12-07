@@ -1,13 +1,23 @@
-from task_tracker.models import Task, ValidStatuses
+from task_tracker.models import Task, ValidStatuses, NotSet, NOT_SET
 from task_tracker.database.models import TaskModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
-from datetime import datetime
+from datetime import datetime, timezone
+from collections.abc import Callable
 
 
 class SqlAlchemyOrmTaskRepository:
-    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+    def __init__(
+            self,
+            session_factory: sessionmaker[Session],
+            now_provider: Callable[[], datetime] | None = None
+        ) -> None:
         self._session_factory = session_factory
+        self._now_provider = (
+            now_provider
+            if now_provider is not None
+            else lambda: datetime.now(timezone.utc)
+        )
 
     @staticmethod
     def _to_task(model: TaskModel) -> Task:
@@ -24,8 +34,13 @@ class SqlAlchemyOrmTaskRepository:
         self, description: str, status: ValidStatuses, due_at: datetime | None = None
     ) -> Task:
         with self._session_factory() as session:
+            now = self._now_provider()
             model = TaskModel(
-                description=description, status=status.value, due_at=due_at
+                description=description,
+                status=status.value,
+                due_at=due_at,
+                created_at=now,
+                updated_at=now
             )
 
             session.add(model)
@@ -66,6 +81,7 @@ class SqlAlchemyOrmTaskRepository:
         *,
         description: str | None = None,
         status: ValidStatuses | None = None,
+        due_at: datetime | NotSet | None = NOT_SET
     ) -> Task | None:
         with self._session_factory() as session:
             model = session.get(TaskModel, task_id)
@@ -78,6 +94,11 @@ class SqlAlchemyOrmTaskRepository:
 
             if status is not None:
                 model.status = status.value
+
+            if due_at is not NOT_SET:
+                model.due_at = due_at
+
+            model.updated_at = self._now_provider()
 
             session.commit()
             session.refresh(model)
